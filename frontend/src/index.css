@@ -1,0 +1,40 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --font-sans: "DM Sans", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, monospace;
+
+  --color-cream: #FFFDF7;
+  --color-cream-warm: #FDF6E4;
+  --color-honey: #F5A623;
+  --color-honey-light: #F9C94E;
+  --color-honey-dark: #C87B06;
+  --color-honey-tint: #FEF4D8;
+  --color-espresso: #231B15;
+  --color-cocoa: #5C4F44;
+  --color-comb-border: #ECE1C8;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-padding-top: 5rem;
+  }
+
+  h1, h2, h3, h4, .font-display {
+    font-family: var(--font-display);
+  }
+}
+
+.hex-mask {
+  clip-path: polygon(50% 0%, 95% 25%, 95% 75%, 50% 100%, 5% 75%, 5% 25%);
+}
+
+.hex-badge {
+  clip-path: polygon(50% 2%, 96% 26%, 96% 74%, 50% 98%, 4% 74%, 4% 26%);
+}
+
+.honeycomb-bg {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='84' height='144' viewBox='0 0 84 144'%3E%3Cg fill='none' stroke='%23E8D8B3' stroke-width='1' stroke-opacity='0.42'%3E%3Cpath d='M42 0L84 24v48L42 96 0 72V24z'/%3E%3Cpath d='M42 96l42 24v48l-42 24L0 168v-48z'/%3E%3Cpath d='M84 72l42 24v48l-42 24-42-24V96z'/%3E%3Cpath d='M0 72l42 24v48L0 168l-42-24V96z'/%3E%3C/g%3E%3C/svg%3E");
+}

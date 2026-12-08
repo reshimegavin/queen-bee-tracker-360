@@ -1,0 +1,12 @@
+# Queen-only detection (single class)
+# Non-queen / worker boxes removed; those images kept as negatives
+# so the model learns not to call other bees "queen".
+
+path: .
+train: train/images
+val: valid/images
+test: test/images
+
+nc: 1
+names:
+  0: queen
