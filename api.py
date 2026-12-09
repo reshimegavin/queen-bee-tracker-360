@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import tempfile
 from contextlib import asynccontextmanager
@@ -32,10 +33,15 @@ from PIL import Image, UnidentifiedImageError
 
 from queen_detector import (
     DEFAULT_WEIGHTS,
+    InferenceBackendError,
+    get_active_backend_info,
     load_model,
     predict_queen_bees,
     predict_queen_bees_frame,
+    warm_up_backend,
 )
+
+logger = logging.getLogger("queen_api")
 
 BASE_DIR = Path(__file__).resolve().parent
 FRONTEND_DIST = BASE_DIR / "frontend" / "dist"
@@ -44,8 +50,8 @@ ALLOWED_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Pre-warm the preserved YOLOv8 model on startup."""
-    load_model(DEFAULT_WEIGHTS)
+    """Pre-warm the active inference backend (Roboflow workflow or YOLOv8 fallback) on startup."""
+    warm_up_backend(DEFAULT_WEIGHTS)
     yield
 
 
@@ -67,13 +73,20 @@ app.add_middleware(
 
 @app.get("/api/health")
 def health_check():
-    """Verify API availability and confirm the preserved model weights are loaded."""
-    model = load_model(DEFAULT_WEIGHTS)
+    """Verify API availability and report the active inference backend."""
+    info = get_active_backend_info()
+    classes = {0: "queen"}
+    if info["backend"] == "yolov8":
+        model = load_model(DEFAULT_WEIGHTS)
+        classes = getattr(model, "names", classes)
     return {
         "status": "ok",
         "model_loaded": True,
-        "weights": DEFAULT_WEIGHTS.name,
-        "classes": getattr(model, "names", {0: "queen"}),
+        "backend": info["backend"],
+        "workspace": info["workspace"],
+        "workflow_id": info["workflow_id"],
+        "weights": info["weights"],
+        "classes": classes,
         "live_ws": "/ws/live-detect",
     }
 
@@ -113,7 +126,11 @@ async def detect_queen_bee(
         except UnidentifiedImageError as exc:
             raise HTTPException(status_code=400, detail="Invalid or corrupted image file.") from exc
 
-        result = predict_queen_bees(tmp_path, confidence=clamped_conf)
+        try:
+            result = predict_queen_bees(tmp_path, confidence=clamped_conf)
+        except InferenceBackendError as exc:
+            status_code = 400 if exc.error_code == "invalid_frame" else 502
+            raise HTTPException(status_code=status_code, detail=exc.message) from exc
         result["filename"] = file.filename
         return result
     finally:
@@ -135,14 +152,17 @@ async def live_detect_websocket(websocket: WebSocket):
       so outdated frames are discarded and never build a queue.
     """
     await websocket.accept()
+    backend_info = get_active_backend_info()
+    await websocket.send_json({"type": "ready", **backend_info})
 
     latest_frame: bytes | None = None
     confidence = 0.55
     frame_ready = asyncio.Event()
     closed = False
+    processed_frames = 0
 
     async def inference_worker():
-        nonlocal latest_frame
+        nonlocal latest_frame, processed_frames
         while not closed:
             await frame_ready.wait()
             frame_ready.clear()
@@ -158,14 +178,43 @@ async def live_detect_websocket(websocket: WebSocket):
                     frame_bytes,
                     confidence,
                 )
+                processed_frames += 1
+                if processed_frames == 1 or processed_frames % 15 == 0 or result["queen_count"] > 0:
+                    logger.info(
+                        "Live frame #%d (%dx%d, %s): queen_count=%d, conf=%s, %.1f ms",
+                        processed_frames,
+                        result["image_width"],
+                        result["image_height"],
+                        result["backend"],
+                        result["queen_count"],
+                        result["highest_confidence"],
+                        result["inference_time_ms"],
+                    )
                 result["type"] = "result"
                 await websocket.send_json(result)
             except WebSocketDisconnect:
                 break
-            except Exception as exc:  # pragma: no cover - defensive runtime guard
+            except InferenceBackendError as exc:
+                logger.warning("Live inference error (%s): %s", exc.error_code, exc.message)
                 try:
                     await websocket.send_json(
-                        {"type": "error", "detail": f"Inference error: {exc}"}
+                        {
+                            "type": "error",
+                            "error_code": exc.error_code,
+                            "detail": exc.message,
+                        }
+                    )
+                except Exception:
+                    break
+            except Exception as exc:  # pragma: no cover - defensive runtime guard
+                logger.exception("Unexpected live inference error")
+                try:
+                    await websocket.send_json(
+                        {
+                            "type": "error",
+                            "error_code": "inference_error",
+                            "detail": f"Inference error: {exc}",
+                        }
                     )
                 except Exception:
                     break
@@ -215,4 +264,7 @@ if FRONTEND_DIST.exists():
         candidate = FRONTEND_DIST / full_path
         if full_path and candidate.is_file():
             return FileResponse(str(candidate))
-        return FileResponse(str(FRONTEND_DIST / "index.html"))
+        return FileResponse(
+            str(FRONTEND_DIST / "index.html"),
+            headers={"Cache-Control": "no-store, max-age=0"},
+        )

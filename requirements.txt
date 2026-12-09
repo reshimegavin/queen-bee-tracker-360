@@ -6,4 +6,7 @@ Pillow
 numpy
 fastapi
 uvicorn
+websockets
 python-multipart
+python-dotenv
+inference-sdk
